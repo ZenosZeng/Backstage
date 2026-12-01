@@ -150,10 +150,10 @@ function gantt(rows, range, mode, project) {
 function groupProjects(projects, sampledAt) {
   const now = Date.parse(sampledAt);
   const groups = {
-    recent: {title: '近 7 天有活动', rows: []},
-    older: {title: '上次活动在 7 天前', rows: []},
-    uncertain: {title: '日期待确认', rows: []},
-    archived: {title: '已归档', rows: []},
+    recent: {title: '近 7 天有活动', compact: '近7天', rows: []},
+    older: {title: '上次活动在 7 天前', compact: '7天前', rows: []},
+    uncertain: {title: '日期待确认', compact: '待确认', rows: []},
+    archived: {title: '已归档', compact: '已归档', rows: []},
   };
   for (const project of projects) {
     const end = Date.parse(activityRange(project).end);
@@ -248,11 +248,11 @@ async function showProjects(params, epoch) {
     const groups = groupProjects(projects, data.sampled_at);
     const unit = data.project_mode === 'knowledge' ? '项目' : '来源仓库';
     const metrics = [
-      [query || state ? '匹配' + unit : '全部' + unit, projects.length],
-      ...groups.map(([, group]) => [group.title, group.rows.length]),
+      [query || state ? '匹配' + unit : '全部' + unit, query || state ? '匹配' : '全部', projects.length],
+      ...groups.map(([, group]) => [group.title, group.compact, group.rows.length]),
     ];
     content.innerHTML=heading('PROJECT JOURNEYS','项目时间线','按最近一次有记录的活动分组，已归档项目单独列出。')+
-      `<div class="journey-metrics">${metrics.map(([label,count]) => `<div class="journey-metric"><small>${label}</small><strong>${number(count)}</strong></div>`).join('')}</div>`+
+      `<div class="journey-metrics">${metrics.map(([label,compact,count]) => `<div class="journey-metric"><small><span class="metric-full">${label}</span><abbr class="metric-compact" title="${label}" aria-label="${label}">${compact}</abbr></small><strong>${number(count)}</strong></div>`).join('')}</div>`+
       `<div class="journey-stat-scope">全部${unit}的活动日期 · ${dateLabel(data.range?.start)} 至 ${dateLabel(data.range?.end)}<br>已关联 ${number(data.coverage.associated_events)} / ${number(data.coverage.total_events)} 条记录；未归属 ${number(data.coverage.unassigned_events)} 条记录、${number(data.coverage.unassigned_tasks)} 项任务。</div>`+
       (data.attention_count?`<details class="journey-attention-disclosure"><summary>需要关注 · ${data.attention_count} 项任务</summary>${attentionPanel(data)}</details>`:'')+
       (data.coverage.unassigned_task_items.length?`<details class="unassigned-tasks"><summary>查看未归属任务（前 ${data.coverage.unassigned_task_items.length} 项）</summary>${data.coverage.unassigned_task_items.map(t=>`<div><code>${escape(t.task_id)}</code>${taskTag(t.state)}</div>`).join('')}<p>由 Agent 记录明确业务项目归属后，相关任务会进入项目时间线。</p></details>`:'')+
