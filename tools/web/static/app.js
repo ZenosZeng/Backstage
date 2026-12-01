@@ -105,7 +105,8 @@ function serviceCards(items) {
   return items.map(s => `<div class="service-card"><div class="service-top"><span class="service-icon">${icon(s.name === 'claude-feishu' ? 'memory' : 'runtime')}</span>${tag(s.running ? (s.ready ? '就绪' : '进程运行中') : '未运行', s.running && s.ready ? 'green' : '')}</div><h3>${escape(names[s.name] || s.name)}</h3><p>${s.running ? `PID ${s.pid} · ${s.name === 'claude-feishu' ? (s.ready ? 'WebSocket 已连接' : '连接未就绪') : s.name === 'cluster-monitor' ? '集群资源采集进程' : '本机监控进程'}` : s.configured ? '本机已有配置，当前进程未运行' : '本机未发现运行进程'}</p>${s.running ? `<p class="service-version">启动版本：${escape(s.code_at_start?.version || '未知（旧记录）')}<br><code>${escape(s.code_at_start?.commit?.slice(0,12) || '无启动提交记录')}</code><br>${s.code_changed === true ? '启动后源码已变化' : s.code_changed === false ? '与本机源码版本一致' : '版本差异待核对'}</p>` : ''}</div>`).join('');
 }
 const dayMs = 86400000;
-const dateLabel = value => value ? new Intl.DateTimeFormat('zh-CN',{timeZone:'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value)) : '暂无时间记录';
+const dateLabel = value => value ? new Date(value).toISOString().slice(0,10) : '暂无可靠活动日期';
+const activityRange = row => Object.hasOwn(row,'activity_start_at') ? {start:row.activity_start_at,end:row.activity_end_at} : {start:row.first_recorded_at,end:row.last_recorded_at};
 const fold = value => String(value || '').normalize('NFKC').toLocaleLowerCase('zh-CN');
 function timelineScale(range, mode) {
   if (!range?.start || !range?.end) return null;
@@ -127,7 +128,7 @@ function timelineScale(range, mode) {
     const step=Math.max(1,Math.ceil(months/(mode==='fit'?10:120)));
     for(let i=0;i<months;i+=step) {
       cursor.setTime(start.getTime()); cursor.setUTCMonth(start.getUTCMonth()+i);
-      ticks.push({at:cursor.getTime(),label:`${cursor.getUTCFullYear()} / ${String(cursor.getUTCMonth()+1).padStart(2,'0')}`});
+      ticks.push({at:cursor.getTime(),label:`${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth()+1).padStart(2,'0')}`});
     }
   }
   const span=end-start, width=mode==='fit'?680:Math.max(680,ticks.length*(mode==='week'?110:140));
@@ -137,13 +138,75 @@ function gantt(rows, range, mode, project) {
   const scale=timelineScale(range,mode), pos=value=>scale?Math.max(0,Math.min(100,(new Date(value).getTime()-scale.start)/scale.span*100)):0;
   const ticks=scale?.ticks || [];
   const lines=ticks.map(t=>`<span class="gantt-grid-line" data-left="${pos(t.at)}"></span>`).join('');
-  return `<section class="panel gantt-panel"><div class="gantt-scroll" tabindex="0" role="region" aria-label="${project?'任务':'项目'}甘特时间线，可横向滚动"><div class="gantt-grid" data-fit="${mode==='fit'}" data-timeline-width="${scale?.width || 680}"><div class="gantt-axis"><div class="gantt-axis-label">${project?'项目任务':'业务项目'}<small>记录跨度 · UTC</small></div><div class="gantt-ticks">${ticks.map(t=>`<span data-left="${pos(t.at)}">${escape(t.label)}</span>`).join('') || '<span>暂无时间记录</span>'}</div></div>${rows.map((row,i)=>{
+  return `<section class="panel gantt-panel"><div class="gantt-scroll" tabindex="0" role="region" aria-label="${project?'任务':'项目'}甘特时间线，可横向滚动"><div class="gantt-grid" data-fit="${mode==='fit'}" data-timeline-width="${scale?.width || 680}"><div class="gantt-axis"><div class="gantt-axis-label">${project?'项目任务':'业务项目'}<small>活动证据 · UTC</small></div><div class="gantt-ticks">${ticks.map(t=>`<span data-left="${pos(t.at)}">${escape(t.label)}</span>`).join('') || '<span>暂无时间记录</span>'}</div></div>${rows.map(row=>{
     const url=project?href('projects',{name:project,task:row.task_id,scale:mode}):href('projects',{name:row.name,scale:mode});
-    const dated=!!(row.first_recorded_at && row.last_recorded_at);
-    const left=dated?pos(row.first_recorded_at):0, width=dated?Math.max(0.7,pos(row.last_recorded_at)-left):0;
-    const dateText=dated?`${dateLabel(row.first_recorded_at)} → ${dateLabel(row.last_recorded_at)}`:'暂无时间记录';
-    return `<div class="gantt-row ${row.selected?'selected':''}"><div class="gantt-label"><a href="${url}"><strong>${escape(row.title || row.name)}</strong><small>${project?escape(row.task_id):`${row.task_count} 项任务 · ${row.documents.length} 份文档`}</small></a>${project?`<div class="task-state-pair">${taskTag(row.state)}${executionTag(row.execution)}</div>`:''}</div><div class="gantt-track">${lines}${dated?`<a class="gantt-bar ${project?'state-'+row.state:'tone-'+i%4} ${width<12?'short-bar':''}" data-left="${left}" data-width="${width}" href="${url}" aria-label="${escape(row.title)}，${escape(dateText)}" title="${escape(row.title)} · ${escape(dateText)}"><span class="gantt-date">${escape(dateText)}</span><span class="gantt-milestone" aria-hidden="true"></span></a>`:'<span class="gantt-empty">暂无时间记录</span>'}</div></div>`;
+    const activity=activityRange(row), dated=!!(activity.start && activity.end);
+    const left=dated?pos(activity.start):0, width=dated?Math.max(0,pos(activity.end)-left):0;
+    const startDate=dateLabel(activity.start), endDate=dateLabel(activity.end);
+    const dateText=dated && startDate!==endDate?`${startDate} → ${endDate}`:dated?startDate:'暂无可靠活动日期';
+    return `<div class="gantt-row ${row.selected?'selected':''}"><div class="gantt-label"><a href="${url}"><strong title="${escape(row.title || row.name)}">${escape(row.title || row.name)}</strong><small title="${escape(row.timeline_note || (project?row.task_id:`${row.task_count} 项任务 · ${row.documents.length} 份文档`))}">${escape(dateText)}</small></a>${project?`<div class="task-state-pair">${taskTag(row.state)}${executionTag(row.execution)}</div>`:''}</div><div class="gantt-track">${lines}${dated?`<a class="gantt-bar ${project?'state-'+row.state:''}" data-left="${left}" data-width="${width}" href="${url}" aria-label="${escape(row.title)}，${escape(dateText)}" title="${escape(row.title)} · ${escape(dateText)}${row.timeline_note?' · '+escape(row.timeline_note):''}"><span class="gantt-milestone" aria-hidden="true"></span></a><span class="gantt-date" aria-hidden="true">${escape(dateText)}</span>`:`<span class="gantt-empty" title="${escape(row.timeline_note || '暂无可靠活动日期')}">暂无活动证据</span>`}</div></div>`;
   }).join('')}</div></div></section>`;
+}
+function groupProjects(projects, sampledAt) {
+  const now = Date.parse(sampledAt);
+  const groups = {
+    recent: {title: '近 7 天有活动', compact: '近7天', rows: []},
+    older: {title: '上次活动在 7 天前', compact: '7天前', rows: []},
+    uncertain: {title: '日期待确认', compact: '待确认', rows: []},
+    archived: {title: '已归档', compact: '已归档', rows: []},
+  };
+  for (const project of projects) {
+    const end = Date.parse(activityRange(project).end);
+    let group = 'uncertain';
+    if (project.archived === true) group = 'archived';
+    else if (end < now - 7 * dayMs) group = 'older';
+    else if (end <= now) group = 'recent';
+    groups[group].rows.push(project);
+  }
+  return Object.entries(groups).filter(([key, group]) => key !== 'uncertain' || group.rows.length);
+}
+function projectGroups(groups, range, mode) {
+  return groups.map(([key, {title, rows}]) =>
+    `<section class="project-group" data-group="${key}" aria-labelledby="group-${key}">
+      <header class="project-group-heading"><h2 id="group-${key}">${title}</h2><span>${number(rows.length)} 个项目</span></header>
+      ${rows.length ? gantt(rows, range, mode) : ''}
+    </section>`
+  ).join('');
+}
+function positionGanttDates(scroll) {
+  const visibleLeft = scroll.querySelector('.gantt-axis-label').getBoundingClientRect().right;
+  const visibleRight = scroll.getBoundingClientRect().left + scroll.clientLeft + scroll.clientWidth;
+  if (visibleRight <= visibleLeft) return;
+  scroll.style.setProperty('--date-view-width', `${visibleRight - visibleLeft}px`);
+
+  const placements = [...scroll.querySelectorAll('.gantt-bar')].map(bar => {
+    const track = bar.parentElement;
+    const label = bar.nextElementSibling;
+    const row = track.getBoundingClientRect(), span = bar.getBoundingClientRect();
+    const text = label.getBoundingClientRect();
+    const marker = bar.firstElementChild.getBoundingClientRect();
+    // Keep a visible bar's label in the visible plot, clear of the sticky name column.
+    const visible = span.right > visibleLeft && span.left < visibleRight;
+    const left = visible ? Math.max(row.left, visibleLeft) : row.left;
+    const right = visible ? Math.min(row.right, visibleRight) : row.right;
+    const inside = Math.max(span.left + bar.clientLeft, left);
+    const gap = 2; // The label's measured width already includes its inline padding.
+    let placement, x;
+    if (text.height <= bar.clientHeight && inside + text.width <= Math.min(marker.left - gap, right)) {
+      placement = 'inside'; x = inside;
+    } else if (span.right + gap + text.width <= right && span.right >= left) {
+      placement = 'right'; x = span.right + gap;
+    } else if (span.left - gap - text.width >= left && span.left <= right) {
+      placement = 'left'; x = span.left - gap - text.width;
+    } else {
+      placement = 'below'; x = Math.max(left, Math.min(span.left, right - text.width));
+    }
+    return {track, label, placement, x: x - row.left};
+  });
+  for (const {track, label, placement, x} of placements) {
+    track.dataset.datePlacement = placement;
+    label.style.left = `${x}px`;
+  }
 }
 function positionGantt() {
   document.querySelectorAll('[data-left]').forEach(el=>el.style.left=`${Number(el.dataset.left)}%`);
@@ -152,10 +215,19 @@ function positionGantt() {
     const labelWidth=parseFloat(getComputedStyle(el).getPropertyValue('--label-width')) || 240;
     const width=el.dataset.fit==='true'?Math.max(160,Math.floor(el.parentElement.clientWidth-labelWidth)):Number(el.dataset.timelineWidth);
     el.style.setProperty('--timeline-width',`${width}px`);
-    const ticks=[...el.querySelectorAll('.gantt-ticks>span')], count=Math.max(2,Math.floor(width/85));
-    const step=Math.max(1,Math.ceil((ticks.length-1)/(count-1)));
-    ticks.forEach((tick,i)=>{tick.hidden=i%step!==0 && i!==ticks.length-1;tick.style.transform=i===ticks.length-1 && ticks.length>1?'translateX(-100%)':'none';});
+    const ticks=[...el.querySelectorAll('.gantt-ticks>span')];
+    let previousEnd=-12;
+    ticks.forEach(tick=>{
+      tick.hidden=false;
+      tick.style.transform='none';
+      const left=Number(tick.dataset.left)/100*width, labelWidth=tick.getBoundingClientRect().width;
+      // A label stays at its actual grid line; hide crowded ticks instead of
+      // shifting the final month over the preceding month.
+      tick.hidden=left<previousEnd+12 || left+labelWidth>width;
+      if(!tick.hidden) previousEnd=left+labelWidth;
+    });
   });
+  document.querySelectorAll('.gantt-scroll').forEach(positionGanttDates);
 }
 function scaleControls(mode, params) {
   return `<div class="journey-controls" role="group" aria-label="时间线刻度">${[['fit','全部历程'],['month','按月'],['week','按周']].map(([value,label])=>`<a class="button ${mode===value?'selected':''}" aria-pressed="${mode===value}" href="${href('projects',{...Object.fromEntries(params),scale:value})}">${label}</a>`).join('')}</div>`;
@@ -173,15 +245,21 @@ async function showProjects(params, epoch) {
   if(!name) {
     const query=params.get('q') || '', state=params.get('state') || '';
     const projects=data.projects.filter(p=>fold([p.title,p.name,p.description,...p.repositories].join(' ')).includes(fold(query)) && (!state || p.task_counts[state]>0));
-    const totals=data.task_counts;
-    content.innerHTML=heading('PROJECT JOURNEYS','把项目，放回时间里。','从最早记录到最近进展，沿着时间看每个项目如何走到今天。')+
-      `<div class="journey-metrics"><div class="journey-metric"><small>${data.project_mode==='knowledge'?'业务项目':'来源仓库'}</small><strong>${data.projects.length}</strong></div><div class="journey-metric"><small>进行中任务</small><strong>${totals.active || 0}</strong></div><div class="journey-metric"><small>已关闭任务</small><strong>${totals.closed || 0}</strong></div><div class="journey-metric"><small>记录覆盖</small><strong class="journey-date-range">${dateLabel(data.range?.start)}<span>— ${dateLabel(data.range?.end)}</span></strong></div></div>`+
-      `<div class="journey-stat-scope">当前全部项目口径 · 按任务 ID 去重 · 未声明 ${totals.unknown || 0} · 暂停 ${totals.paused || 0} · 冲突 ${totals.conflict || 0}<br>已关联 ${number(data.coverage.associated_events)} / ${number(data.coverage.total_events)} 条记录；未归属 ${number(data.coverage.unassigned_events)} 条记录、${number(data.coverage.unassigned_tasks)} 项任务。记录日期表示证据覆盖范围。</div>`+
+    const groups = groupProjects(projects, data.sampled_at);
+    const unit = data.project_mode === 'knowledge' ? '项目' : '来源仓库';
+    const metrics = [
+      [query || state ? '匹配' + unit : '全部' + unit, query || state ? '匹配' : '全部', projects.length],
+      ...groups.map(([, group]) => [group.title, group.compact, group.rows.length]),
+    ];
+    content.innerHTML=heading('PROJECT JOURNEYS','项目时间线','按最近一次有记录的活动分组，已归档项目单独列出。')+
+      `<div class="journey-metrics">${metrics.map(([label,compact,count]) => `<div class="journey-metric"><small><span class="metric-full">${label}</span><abbr class="metric-compact" title="${label}" aria-label="${label}">${compact}</abbr></small><strong>${number(count)}</strong></div>`).join('')}</div>`+
+      `<div class="journey-stat-scope">全部${unit}的活动日期 · ${dateLabel(data.range?.start)} 至 ${dateLabel(data.range?.end)}<br>已关联 ${number(data.coverage.associated_events)} / ${number(data.coverage.total_events)} 条记录；未归属 ${number(data.coverage.unassigned_events)} 条记录、${number(data.coverage.unassigned_tasks)} 项任务。</div>`+
       (data.attention_count?`<details class="journey-attention-disclosure"><summary>需要关注 · ${data.attention_count} 项任务</summary>${attentionPanel(data)}</details>`:'')+
       (data.coverage.unassigned_task_items.length?`<details class="unassigned-tasks"><summary>查看未归属任务（前 ${data.coverage.unassigned_task_items.length} 项）</summary>${data.coverage.unassigned_task_items.map(t=>`<div><code>${escape(t.task_id)}</code>${taskTag(t.state)}</div>`).join('')}<p>由 Agent 记录明确业务项目归属后，相关任务会进入项目时间线。</p></details>`:'')+
       `<div class="journey-toolbar"><form class="journey-search" id="project-search">${icon('search')}<input aria-label="筛选项目" name="q" placeholder="找到一个项目…" value="${escape(query)}"><select name="state" aria-label="按关联任务状态筛选"><option value="">全部项目</option>${Object.entries(states).map(([key,label])=>`<option value="${key}" ${state===key?'selected':''}>含${escape(label)}任务</option>`).join('')}</select><button class="button" type="submit">筛选</button></form>${scaleControls(mode,params)}</div>`+
-      (projects.length?gantt(projects,data.range,mode):empty('没有匹配的项目'))+
-      `<p class="journey-note">时间条表示首条至最近一条已记录活动，不等于实际工期；点击项目查看任务历程与文档。</p>${data.project_mode!=='knowledge'?'<p class="journey-note">当前尚无项目知识，暂按来源仓库展示；整理项目知识后可聚合跨仓工作。</p>':''}`;
+      (!projects.length && (query || state)?'<p class="panel-hint" role="status">没有匹配的项目。</p>':'')+
+      projectGroups(groups,data.range,mode)+
+      `<p class="journey-note">时间条采用核实后的活动证据，排除错归属、归档整理和回顾记录；不等于连续工期。完整原始记录仍保留。</p>${data.project_mode!=='knowledge'?'<p class="journey-note">当前尚无项目知识，暂按来源仓库展示；整理项目知识后可聚合跨仓工作。</p>':''}`;
     $('#project-search').addEventListener('submit',e=>{e.preventDefault();location.hash=href('projects',{...Object.fromEntries(new FormData(e.currentTarget)),scale:mode});});
     $('#project-search select').addEventListener('change',()=>$('#project-search').requestSubmit());
   } else {
@@ -189,13 +267,15 @@ async function showProjects(params, epoch) {
     const selected=tasks.find(t=>t.task_id===task);
     const counts=project.task_counts;
     content.innerHTML=heading('PROJECT JOURNEY',escape(project.title),escape(project.description || '沿时间回顾这项工作的关键节点。'),`<a class="button" href="#/projects">← 全部项目</a>`)+
-      `<div class="journey-project-links">${project.home?`<a class="button" href="${href('documents',{business:name,path:project.home})}">${icon('documents')}项目知识</a>`:''}<a class="button" href="${href('documents',project.kind==='knowledge'?{business:name}:{all:'true'})}">项目文档 · ${project.documents.length}</a>${freshnessTag(project.freshness)}<span>${dateLabel(project.first_recorded_at)} → ${dateLabel(project.last_recorded_at)}</span></div>`+
-      `<div class="journey-toolbar"><div class="journey-legend">${Object.entries(states).filter(([key])=>counts[key]).map(([key,label])=>`<span><i class="legend-dot ${key}"></i>${label} ${counts[key]}</span>`).join('') || '<span>尚无已关联任务</span>'}</div>${scaleControls(mode,params)}</div>`+
-      (tasks.length?`<details class="journey-task-board" ${task || tasks.length<=6?'open':''}><summary>任务时间线 · ${tasks.length} 项<span>按需查看各项工作的记录跨度</span></summary><form class="journey-task-picker" id="task-picker"><label>聚焦任务<select name="task" aria-label="聚焦任务"><option value="">整个项目</option>${tasks.map(t=>`<option value="${escape(t.task_id)}" ${t.task_id===task?'selected':''}>${escape(t.title)} · ${escape(states[t.state])}</option>`).join('')}</select></label></form>${gantt(tasks.map(t=>({...t,selected:t.task_id===task})),{start:project.first_recorded_at,end:project.last_recorded_at},mode,name)}</details>`:'<div class="panel panel-hint">尚无任务划分，可先阅读项目知识和下方关键节点。</div>')+
+      `<div class="journey-project-links">${project.home?`<a class="button" href="${href('documents',{business:name,path:project.home})}">${icon('documents')}项目知识</a>`:''}<a class="button" href="${href('documents',project.kind==='knowledge'?{business:name}:{all:'true'})}">项目文档 · ${project.documents.length}</a>${freshnessTag(project.freshness)}<span>${dateLabel(activityRange(project).start)} → ${dateLabel(activityRange(project).end)}</span></div>`+
+      `<div class="journey-toolbar"><div class="journey-legend"><strong>已记录的任务状态</strong>${Object.entries(states).filter(([key])=>counts[key]).map(([key,label])=>`<span><i class="legend-dot ${key}"></i>${label} ${counts[key]}</span>`).join('') || '<span>尚无已关联任务</span>'}</div>${scaleControls(mode,params)}</div>`+
+      (tasks.length?`<details class="journey-task-board" ${task || tasks.length<=6?'open':''}><summary>任务时间线 · ${tasks.length} 项<span>按需查看各项工作的记录跨度</span></summary><form class="journey-task-picker" id="task-picker"><label>聚焦任务<select name="task" aria-label="聚焦任务"><option value="">整个项目</option>${tasks.map(t=>`<option value="${escape(t.task_id)}" ${t.task_id===task?'selected':''}>${escape(t.title)} · ${escape(states[t.state])}</option>`).join('')}</select></label></form>${gantt(tasks.map(t=>({...t,selected:t.task_id===task})),{start:activityRange(project).start,end:activityRange(project).end},mode,name)}</details>`:'<div class="panel panel-hint">尚无任务划分，可先阅读项目知识和下方关键节点。</div>')+
       `<p class="journey-note">条形表示任务记录跨度；业务状态与 Agent 执行观测分别记录，进行中不代表进程正在运行。</p>`+
       (task?taskContext(data.task_detail):attentionPanel(data,name))+
-      `<div class="journey-detail-grid"><section class="panel"><div class="panel-heading journey-section-heading"><h2>${selected?'项目内任务历程':'项目历程'}</h2>${task?`<a href="${href('projects',{name,scale:mode})}">查看整个项目 →</a>`:`<span>关键节点节选</span>`}</div>${selected?`<div class="journey-task-filter"><strong>${escape(selected.title)}</strong>${taskTag(selected.state)}<small>${escape(task)}</small></div>`:''}${items.length>10?milestoneRows(items.slice(0,3))+`<details class="journey-more"><summary>展开中间 ${items.length-6} 个关键节点</summary>${milestoneRows(items.slice(3,-3))}</details>`+milestoneRows(items.slice(-3)):milestoneRows(items) || '<p class="panel-hint">暂无关键节点。</p>'}${project.milestone_omitted?`<p class="journey-note">展示覆盖首尾的 ${items.length} 个关键节点，另 ${project.milestone_omitted} 个未展开；点击任务时间条可聚焦单项工作。</p>`:''}</section><aside class="journey-task-summary panel"><div class="panel-heading"><h2>项目脉络</h2></div><div class="panel-hint"><strong>最早记录</strong><p>${dateLabel(project.first_recorded_at)}</p><strong>最近记录</strong><p>${dateLabel(project.last_recorded_at)}</p><strong>关联任务</strong><p>${tasks.length} 项 · ${counts.active || 0} 项进行中</p><strong>来源仓库</strong><p>${escape(project.repositories.join('、') || '暂无来源仓库')}</p><strong>阅读入口</strong><p>项目知识保留完整叙述，时间线聚焦决策、验证、修复与状态变化。</p></div></aside></div>`;
+      `<div class="journey-detail-grid"><section class="panel"><div class="panel-heading journey-section-heading"><h2>${selected?'项目内任务历程':'项目历程'}</h2>${task?`<a href="${href('projects',{name,scale:mode})}">查看整个项目 →</a>`:`<span>关键节点节选</span>`}</div>${selected?`<div class="journey-task-filter"><strong>${escape(selected.title)}</strong>${taskTag(selected.state)}<small>${escape(task)}</small></div>`:''}${items.length>10?milestoneRows(items.slice(0,3))+`<details class="journey-more"><summary>展开中间 ${items.length-6} 个关键节点</summary>${milestoneRows(items.slice(3,-3))}</details>`+milestoneRows(items.slice(-3)):milestoneRows(items) || '<p class="panel-hint">暂无关键节点。</p>'}${project.milestone_omitted?`<p class="journey-note">展示覆盖首尾的 ${items.length} 个关键节点，另 ${project.milestone_omitted} 个未展开；点击任务时间条可聚焦单项工作。</p>`:''}</section><aside class="journey-task-summary panel"><div class="panel-heading"><h2>项目脉络</h2></div><div class="panel-hint"><strong>最早活动证据</strong><p>${dateLabel(activityRange(project).start)}</p><strong>最近活动证据</strong><p>${dateLabel(activityRange(project).end)}</p>${project.timeline_note?`<strong>日期依据</strong><p>${escape(project.timeline_note)}</p>${(project.timeline_sources || []).map((id,i)=>`<button class="text-button" data-event="${escape(id)}">日期依据 ${i+1} ↗</button>`).join('')}`:''}${project.timeline_excluded_count?`<p>已排除 ${project.timeline_excluded_count} 条非活动记录，原始记忆保留。</p>`:''}<strong>关联任务</strong><p>${tasks.length} 项 · ${counts.active || 0} 项进行中</p><strong>来源仓库</strong><p>${escape(project.repositories.join('、') || '暂无来源仓库')}</p><strong>阅读入口</strong><p>项目知识保留完整叙述，时间线聚焦决策、验证、修复与状态变化。</p></div></aside></div>`;
   }
+  content.querySelectorAll('.gantt-scroll').forEach(scroll =>
+    scroll.addEventListener('scroll', () => positionGanttDates(scroll), {passive:true}));
   $('.journey-task-board')?.addEventListener('toggle',positionGantt);
   $('#task-picker select')?.addEventListener('change',e=>{location.hash=href('projects',{name,scale:mode,task:e.target.value});});
   document.querySelectorAll('[data-task-tool]').forEach(button=>button.addEventListener('click',()=>showTaskTool(button.dataset.taskTool,task,epoch)));

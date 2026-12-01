@@ -10,7 +10,7 @@ import math
 import re
 
 
-AGENTS = {"codex", "claude", "kimi", "dsh"}
+AGENTS = {"codex", "claude", "kimi", "dsh", "antigravity"}
 RUNTIME_STATES = {"running", "waiting", "idle", "error"}
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _BUSINESS_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -35,7 +35,7 @@ def _identity_errors(value, name):
         return [f"{name} 必须是 object"]
     errors = []
     if not isinstance(value.get("agent"), str) or value["agent"] not in AGENTS:
-        errors.append(f"{name}.agent 必须是 codex、claude、kimi 或 dsh")
+        errors.append(f"{name}.agent 必须是 {'、'.join(sorted(AGENTS))} 之一")
     if not _text(value.get("session_id")) or value["session_id"] != value["session_id"].strip():
         errors.append(f"{name}.session_id 必须是非空、无首尾空白或控制字符的字符串")
     machine = value.get("machine_id")

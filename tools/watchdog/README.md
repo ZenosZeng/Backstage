@@ -122,8 +122,8 @@ Webhook 通知使用 `FEISHU_WEBHOOK_KEY` 或 `FEISHU_WEBHOOK`，签名可设置
 ## 无人值守交互
 
 通用交互队列使用本机 `.local/interaction.json`。Agent 在当前会话提问时同时登记问题；
-问题满 120 秒仍没有回答，提醒服务发送飞书卡片。之后每 120 秒检查并再次提醒，直到
-问题被回答或取消。多 Agent 共用此文档，每个问题有独立 ID、所属 Agent 和任务。
+问题满 120 秒仍没有回答，提醒服务发送一次飞书卡片。之后继续检查回答，
+但同一问题不周期性重复推送，也不因超时自动回答或取消。多 Agent 共用此文档，每个问题有独立 ID、所属 Agent 和任务。
 
 ```bash
 pixi run interaction ask --agent codex --task demo --question '选择哪个方案？' --option A --option B
@@ -140,7 +140,8 @@ pixi run interaction watch --status
 可参考 [通用配置模板](../config/interaction.example.json)。无需给五个业务 adapter 各建一套问答机制。
 空闲时每 120 秒检查文档；有问题临近到期时按最近截止时间提前唤醒，避免首条提醒延迟到接近四分钟。
 发送失败等待下个两分钟周期重试，重启服务会保留问题及成功通知时间。
-每轮提醒包含轮次与时间，避免相同卡片的默认 600 秒去重吞掉两分钟提醒。
+成功通知记录持久化在问题上，服务重启和旧版本已多次提醒的问题也不会再次推送；
+新的独立问题仍正常提醒。问题继续出现在 `/questions` 和工作台待办中，直到回答或取消。
 
 飞书 App 服务加载新代码后，可使用 `/questions` 查询、`/answer <问题ID> <回答>` 作答，
 或 `/cancel-question <问题ID>` 取消。命令沿用 App 的人类白名单和消息校验；即使

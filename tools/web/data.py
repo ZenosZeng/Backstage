@@ -170,6 +170,12 @@ class Workspace:
         projects, project_tasks = [], {}
         for name, metadata in selected.items():
             events = grouped[name]  # The shared snapshot is already sorted in UTC.
+            policy = metadata.get("timeline", {})
+            excluded = policy.get("excluded_events", {})
+            activity = [e for e in events if e["event_id"] not in excluded]
+            activity_first, activity_last = bounds(activity)
+            activity_first = policy.get("start_at", activity_first)
+            activity_last = policy.get("end_at", activity_last)
             by_task = {}
             for event in events:
                 if event.get("task_id") not in (None, "", "-"):
@@ -182,10 +188,12 @@ class Workspace:
                 state = lifecycle.get("state", "unknown")
                 counts[state] += 1
                 first, last = bounds(related)
+                task_first, task_last = bounds([e for e in related if e["event_id"] not in excluded])
                 title = next((e["title"] for e in related if "task_state" not in e["content"]), task_id)
                 rows.append({
                     "task_id": task_id, "title": memory.short_text(title, 100), "state": state,
                     "first_recorded_at": first, "last_recorded_at": last,
+                    "activity_start_at": task_first, "activity_end_at": task_last,
                     "last_title": related[-1]["title"],
                     "state_heads": [{"event_id": e["event_id"], "created_at": at(e),
                                      "task_state": e["content"]["task_state"]}
@@ -206,6 +214,11 @@ class Workspace:
                 "documents": metadata.get("documents", []),
                 "repositories": metadata.get("repositories", [name]),
                 "first_recorded_at": first, "last_recorded_at": last,
+                "activity_start_at": activity_first, "activity_end_at": activity_last,
+                "archived": metadata.get("archived", False),
+                "timeline_note": policy.get("note", ""),
+                "timeline_sources": policy.get("sources", []),
+                "timeline_excluded_count": len(events) - len(activity),
                 "event_count": len(events), "task_count": len(rows), "task_counts": counts,
             }
             if project:
@@ -213,9 +226,9 @@ class Workspace:
                 related = by_task[task] if task else events
                 # Keep lifecycle history even when a later transition supersedes
                 # it. Ordinary obsolete conclusions do not become milestones.
-                current = [e for e in related if "task_state" in e["content"] or (
+                current = [e for e in related if e["event_id"] not in excluded and ("task_state" in e["content"] or (
                     e["event_id"] not in snap["replaced"] and e["status"] != "superseded"
-                )]
+                ))]
                 candidates = {e["event_id"] for e in current
                               if "task_state" in e["content"] or
                               e["event_type"] in {"decision", "bugfix", "test_result", "risk"}}
@@ -232,9 +245,9 @@ class Workspace:
                 } for e in milestones]
                 item.update(milestone_total=total, milestone_omitted=total - len(milestones))
             projects.append(item)
-        projects.sort(key=lambda item: (item["last_recorded_at"] or "", item["name"]), reverse=True)
-        starts = [p["first_recorded_at"] for p in projects if p["first_recorded_at"]]
-        ends = [p["last_recorded_at"] for p in projects if p["last_recorded_at"]]
+        projects.sort(key=lambda item: (item["activity_end_at"] or "", item["name"]), reverse=True)
+        starts = [p["activity_start_at"] for p in projects if p["activity_start_at"]]
+        ends = [p["activity_end_at"] for p in projects if p["activity_end_at"]]
         # Compute deduplicated counts and the range from this same generation.
         # Shared tasks may appear in several project rows, but count only once.
         selected_ids = {e["event_id"] for related in grouped.values() for e in related}
@@ -356,6 +369,44 @@ class Workspace:
                             # Explicit raw assignments are handled below, even
                             # when this document cites them as background evidence.
                             task_projects.setdefault(current["task_id"], set()).add(name)
+                    archived = curated.get("archived", False)
+                    if isinstance(archived, bool):
+                        projects[name]["archived"] = archived
+                    else:
+                        errors.append(f"{source.name}: archived 须为布尔值")
+                    timeline = curated.get("timeline", {})
+                    if not isinstance(timeline, dict):
+                        raise ValueError("timeline须为对象")
+                    dates = {}
+                    for boundary in ("start_at", "end_at"):
+                        if boundary in timeline:
+                            value = timeline[boundary]
+                            if value is not None:
+                                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                                    # A dated source may only establish a day.
+                                    parsed = parsed.replace(tzinfo=timezone.utc)
+                                elif parsed.tzinfo is None:
+                                    raise ValueError("timeline日期须带时区")
+                                value = parsed.astimezone(timezone.utc).isoformat()
+                            dates[boundary] = value
+                    if (dates.get("start_at") and dates.get("end_at")
+                            and dates["start_at"] > dates["end_at"]):
+                        raise ValueError("timeline起点不能晚于终点")
+                    exclusions = timeline.get("excluded_events", {})
+                    if not isinstance(exclusions, dict) or any(
+                        not isinstance(key, str) or not isinstance(reason, str) or not reason.strip()
+                        for key, reason in exclusions.items()
+                    ):
+                        raise ValueError("timeline排除记录须附理由")
+                    sources = timeline.get("sources", [])
+                    if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+                        raise ValueError("timeline来源须为字符串列表")
+                    if not isinstance(timeline.get("note", ""), str):
+                        raise ValueError("timeline说明须为文本")
+                    projects[name]["timeline"] = dates | {
+                        "excluded_events": exclusions, "sources": sources, "note": timeline.get("note", ""),
+                    }
                 except (ValueError, TypeError, AttributeError) as error:
                     errors.append(f"项目来源格式无效：{source.relative_to(self.root)}：{type(error).__name__}")
         for event in events:

@@ -769,7 +769,7 @@ def handoff(root: Path, events: list[dict], task_id: str, *, limit: int = 5, sou
     if task_id not in tasks:
         raise FileNotFoundError("任务不存在")
     if to_agent is not None and to_agent not in task_context.AGENTS:
-        raise ValueError("to_agent 必须是 codex、claude、kimi 或 dsh")
+        raise ValueError(f"to_agent 必须是 {'、'.join(sorted(task_context.AGENTS))} 之一")
     task = tasks[task_id]
     args = argparse.Namespace(task=task_id, current=True, limit=None)
     selected = [e for e in select_events(events, args) if "task_state" not in e["content"]]
@@ -1271,7 +1271,7 @@ def parser() -> argparse.ArgumentParser:
     subparsers = result.add_subparsers(dest="command", required=True)
 
     add = subparsers.add_parser("add", help="原子追加一条事件")
-    add.add_argument("--agent", required=True, choices=("codex", "claude", "kimi", "dsh"))
+    add.add_argument("--agent", required=True, choices=sorted(task_context.AGENTS))
     add.add_argument("--project", action="append", default=[])
     add.add_argument("--task")
     add.add_argument("--business-project", action="append", default=None, help="明确业务项目 slug，可重复")
@@ -1314,7 +1314,7 @@ def parser() -> argparse.ArgumentParser:
     task = subparsers.add_parser("task", help="追加任务生命周期决定，不改历史记录")
     task.add_argument("--task", required=True, help="工作区内唯一、跨 repo 稳定 task ID")
     task.add_argument("--state", required=True, choices=sorted(TASK_STATES))
-    task.add_argument("--agent", required=True, choices=("codex", "claude", "kimi", "dsh"))
+    task.add_argument("--agent", required=True, choices=sorted(task_context.AGENTS))
     task.add_argument("--project", action="append", default=[])
     task.add_argument("--reason", required=True)
     task.add_argument("--where", action="append", required=True, help="决定依据/来源")

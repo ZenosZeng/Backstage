@@ -129,6 +129,20 @@ class MemoryCliTest(unittest.TestCase):
         self.assertEqual([path.parent.name for path in files], ["dsh"])
         self.run_cli("validate")
 
+    def test_antigravity_agent_can_add_event_and_task_state(self) -> None:
+        self.add("Antigravity 事件", agent="antigravity")
+        transition = self.run_cli(
+            "task", "--task", "cross-repo-task", "--state", "active",
+            "--agent", "antigravity", "--project", "repo-a",
+            "--reason", "Antigravity 接管任务", "--where", "单元测试",
+        )
+        self.assertEqual(transition.returncode, 0, transition.stderr)
+        status = self.run_cli("status")
+        self.assertIn("'antigravity': 2", status.stdout)
+        files = sorted((self.root / ".share" / "memory" / "test-machine").glob("*/*.json"))
+        self.assertEqual([path.parent.name for path in files], ["antigravity"])
+        self.run_cli("validate")
+
     def test_import_is_idempotent_and_supports_multiple_projects(self) -> None:
         event = {
             "schema_version": 1,

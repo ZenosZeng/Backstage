@@ -43,11 +43,11 @@ def lifecycle(key, state, at, *, supersedes=(), **changes):
                  **changes)
 
 
-def curated(workspace, name, events):
+def curated(workspace, name, events, **metadata):
     home = workspace.root / ".share/knowledge/projects" / f"{name}.md"
     if not home.exists():
         home.write_text(f"# {name.title()}\n\nAnother business project.\n")
-    home.with_suffix(".json").write_text(json.dumps({"events": events}))
+    home.with_suffix(".json").write_text(json.dumps({"events": events, **metadata}))
 
 
 @pytest.fixture
@@ -107,6 +107,22 @@ def test_closed_task_keeps_status_after_ordinary_progress_and_lifecycle_history(
     assert all("content" not in e for e in project["milestones"])
 
 
+def test_only_boolean_project_declaration_marks_archive(timeline_workspace):
+    workspace = timeline_workspace
+    closed = lifecycle("close", "closed", "2026-10-03T00:00:00Z")
+    memory.append_events(workspace.root, [closed])
+    curated(workspace, "alpha", [closed])
+    curated(workspace, "beta", [], archived=True)
+    curated(workspace, "gamma", [], archived="false", timeline={"end_at": "2026-10-01"})
+    response = workspace.timeline()
+    projects = {p["name"]: p for p in response["projects"]}
+    assert projects["alpha"]["task_counts"]["closed"] == 1 and not projects["alpha"]["archived"]
+    assert projects["beta"]["archived"]
+    assert not projects["gamma"]["archived"]
+    assert projects["gamma"]["activity_end_at"] == "2026-10-01T00:00:00+00:00"
+    assert any("gamma.json" in error and "archived" in error for error in response["errors"])
+
+
 def test_explicit_resume_reopens_task(timeline_workspace):
     workspace = timeline_workspace
     memory.append_events(workspace.root, [
@@ -156,6 +172,69 @@ def test_empty_project_has_no_invented_dates_or_state(timeline_workspace):
     assert project["tasks"] == [] and project["milestones"] == []
     assert project["task_count"] == 0 and project["milestone_total"] == 0
     assert response["range"] == {"start": None, "end": None}
+
+
+def test_curated_activity_excludes_imports_and_archive_without_changing_raw_or_state(timeline_workspace):
+    workspace = timeline_workspace
+    records = [event("foreign-import", "2026-07-01T00:00:00Z"),
+               event("implementation", "2026-10-01T00:00:00Z"),
+               event("delivery", "2026-10-03T00:00:00Z"),
+               lifecycle("archive", "closed", "2026-11-01T00:00:00Z")]
+    memory.append_events(workspace.root, records)
+    curated(workspace, "alpha", records, timeline={
+        "excluded_events": {"foreign-import": "Other project", "archive": "Archive administration"},
+        "note": "Verified implementation evidence", "sources": ["implementation", "delivery"],
+    })
+    before = {p: p.read_bytes() for p in (workspace.root / ".share/memory").rglob("*.json")}
+    response = workspace.timeline("alpha")
+    project = response["projects"][0]
+    assert response["range"] == {"start": "2026-10-01T00:00:00+00:00", "end": "2026-10-03T00:00:00+00:00"}
+    assert project["first_recorded_at"] == "2026-07-01T00:00:00+00:00"
+    assert project["last_recorded_at"] == "2026-11-01T00:00:00+00:00"
+    assert project["timeline_excluded_count"] == 2
+    assert project["tasks"][0]["state"] == "closed"
+    assert project["tasks"][0]["activity_start_at"] == response["range"]["start"]
+    assert [e["event_id"] for e in project["milestones"]] == ["implementation", "delivery"]
+    assert before == {p: p.read_bytes() for p in (workspace.root / ".share/memory").rglob("*.json")}
+
+
+def test_backfilled_source_day_is_not_its_recording_date(timeline_workspace):
+    workspace = timeline_workspace
+    record = event("design-review", "2026-10-09T00:00:00Z")
+    memory.append_events(workspace.root, [record])
+    curated(workspace, "alpha", [record], timeline={
+        "start_at": "2026-07-31", "end_at": "2026-07-31",
+        "note": "Only this design update day is established", "sources": ["design-review"],
+    })
+    response = workspace.timeline("alpha")
+    assert response["range"] == {"start": "2026-07-31T00:00:00+00:00", "end": "2026-07-31T00:00:00+00:00"}
+    assert response["projects"][0]["last_recorded_at"] == "2026-10-09T00:00:00+00:00"
+
+
+def test_registered_but_unstarted_project_has_no_activity_bar(timeline_workspace):
+    workspace = timeline_workspace
+    record = event("idea-only")
+    memory.append_events(workspace.root, [record])
+    curated(workspace, "alpha", [record], timeline={"start_at": None, "end_at": None, "note": "Not started"})
+    response = workspace.timeline("alpha")
+    assert response["range"] == {"start": None, "end": None}
+    assert response["projects"][0]["first_recorded_at"] is not None
+    assert response["projects"][0]["activity_start_at"] is None
+
+
+@pytest.mark.parametrize("policy", [
+    {"start_at": "2026-10-01T12:00:00"},
+    {"start_at": "2026-11-01", "end_at": "2026-10-01"},
+    {"excluded_events": ["no-reason"]},
+])
+def test_invalid_timeline_metadata_keeps_curated_membership_and_reports_error(timeline_workspace, policy):
+    workspace = timeline_workspace
+    record = event("cross-repository", task="shared-day")
+    memory.append_events(workspace.root, [record])
+    curated(workspace, "alpha", [record], timeline=policy)
+    response = workspace.timeline()
+    assert response["errors"]
+    assert response["projects"][0]["event_count"] == 1
 
 
 @pytest.mark.parametrize("task_id", [None, "-"])
@@ -278,3 +357,68 @@ def test_timeline_reuses_snapshot_and_keeps_read_errors_visible(timeline_workspa
     assert workspace.timeline()["sampled_at"] == overview["sampled_at"]
     assert workspace.timeline("alpha")["errors"]
     assert spy.call_count == 1
+
+
+def test_timeline_renders_activity_dates_and_groups_projects_by_archive_then_week():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for timeline module checks")
+    source = Path(__file__).parents[1] / "web/static/app.js"
+    script = r'''
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const source=fs.readFileSync(process.argv[1],'utf8');
+const code=source.slice(source.indexOf('const dayMs ='), source.indexOf('function scaleControls'));
+const ticks=[0,50,90].map(left=>({dataset:{left:String(left)},style:{},hidden:false,
+  getBoundingClientRect:()=>({width:70})}));
+const grid={dataset:{fit:'true'},parentElement:{clientWidth:564},style:{setProperty(){}},
+  querySelectorAll:()=>ticks};
+vm.runInNewContext(code+`
+  const range=activityRange({activity_start_at:null,activity_end_at:null,first_recorded_at:'2026-10-01'});
+  assert.equal(range.start,null);
+  const scale=timelineScale({start:'2026-08-01',end:'2026-11-10'},'fit');
+  assert.equal(scale.ticks[3].label,'2026-11');
+  assert.equal(dateLabel('2026-07-31'),'2026-07-31');
+  const now = '2026-12-01T12:00:00Z';
+  const row = (name, end, archived) => ({name, title:name, documents:[], task_count:0,
+    activity_start_at:end, activity_end_at:end, last_recorded_at:now, archived});
+  const rows = [row('recent', now), row('boundary', '2026-11-24T13:00:00+01:00'),
+    row('old', '2026-11-24T11:59:59.999Z'), row('undated', null),
+    row('future', '2026-12-01T12:00:01Z'), row('archive', now, true)];
+  function groupRows(items) {
+    return projectGroups(groupProjects(items, now), {}, 'fit').split('<section class="project-group"').slice(1)
+      .map(section => [section.match(/data-group="([^"]+)"/)[1],
+        ...Array.from(section.matchAll(/<strong title="([^"]+)">/g), match => match[1])]);
+  }
+  assert.deepEqual(groupRows(rows), [['recent','recent','boundary'], ['older','old'], ['uncertain','undated','future'], ['archived','archive']]);
+  assert.deepEqual(groupRows([]), [['recent'], ['older'], ['archived']]);
+  function renderedDate(start, end, visibleLeft=0, visibleRight=320) {
+    const rect = (left,right,height) => ({left,right,height,width:right-left});
+    const box = (left,right,height) => ({getBoundingClientRect:()=>rect(left,right,height)});
+    const track = {...box(0,320,56),dataset:{}};
+    const label = {...box(0,120,18),style:{}};
+    const bar = {...box(start,end,26), parentElement:track, nextElementSibling:label,
+      firstElementChild:box(end-17,end-3,14), clientLeft:1, clientHeight:24};
+    positionGanttDates({clientLeft:0,clientWidth:visibleRight,style:{setProperty(){}},
+      ...box(0,visibleRight,56), querySelector:()=>box(0,visibleLeft,26), querySelectorAll:()=>[bar]});
+    return [track.dataset.datePlacement,parseFloat(label.style.left)];
+  }
+  assert.deepEqual(renderedDate(2,143), ['inside',3]);
+  assert.deepEqual(renderedDate(2,140), ['right',142]);
+  assert.deepEqual(renderedDate(300,303), ['left',178]);
+  assert.deepEqual(renderedDate(98,216), ['below',98]);
+  assert.deepEqual(renderedDate(0,315,160,310), ['inside',160]);
+  assert.deepEqual(renderedDate(0,205,160,306), ['below',160]);
+  positionGantt();
+`,{assert,number:String,escape:String,href:()=>'#/projects',document:{querySelectorAll:selector=>selector==='[data-timeline-width]'?[grid]:[]},
+   getComputedStyle:()=>({getPropertyValue:()=> '264px'})});
+assert.equal(ticks[0].hidden,false);
+assert.equal(ticks[1].hidden,false);
+assert.equal(ticks[2].hidden,true);
+assert(ticks.every(t=>t.style.transform==='none'));
+'''
+    result = subprocess.run([node, "-e", script, str(source)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
