@@ -93,7 +93,7 @@ def test_get_reads_answered_or_cancelled_questions_without_changing_document(que
     assert queue.path.read_bytes() == before
 
 
-def test_first_reminder_after_two_minutes_repeats_until_answered(queue, clock):
+def test_first_reminder_after_two_minutes_is_not_repeated_or_auto_answered(queue, clock):
     question = queue.ask("是否部署？", agent="codex", context="PR 已通过", options=["部署", "等待"])
     sent = []
     monitor = _monitor(queue, clock, sent)
@@ -109,11 +109,17 @@ def test_first_reminder_after_two_minutes_repeats_until_answered(queue, clock):
     assert len(sent) == 1
     clock.now = 1240
     monitor.check_alerts()
-    assert len(sent) == 2 and "第 2 次" in sent[1][2]
+    assert len(sent) == 1
+    assert queue.get(question["id"])["status"] == "pending"
+    # A fresh monitor reading the persisted queue must not resend hours later.
+    clock.now = 10000
+    resumed = _monitor(interaction.Queue(queue.path), clock, sent)
+    resumed.check_alerts()
+    assert len(sent) == 1 and resumed.next_poll_seconds() == 120
     queue.answer(question["id"], "部署")
-    clock.now = 1360
+    clock.now = 10120
     monitor.check_alerts()
-    assert len(sent) == 2
+    assert len(sent) == 1
 
 
 def test_hour_boundary_keeps_lifecycle_and_due_reminder_without_extra_heartbeat(queue, clock, monkeypatch):
@@ -204,7 +210,7 @@ def test_failed_delivery_is_retried_without_advancing_notification_ack(queue, cl
     assert len(sent) == 2
 
 
-def test_real_notifier_dedup_does_not_swallow_two_minute_reminders(queue, clock, monkeypatch):
+def test_real_notifier_sends_each_question_once_even_across_restart(queue, clock, monkeypatch):
     queue.ask("发布吗？", agent="codex")
     monkeypatch.setattr("tools.watchdog.notifier.legacy_value", lambda key: "test-key")
     notifier = Notifier({}, queue.path.parent, "测试")
@@ -216,8 +222,13 @@ def test_real_notifier_dedup_does_not_swallow_two_minute_reminders(queue, clock,
         monitor.check_alerts()
         clock.now = 1240
         monitor.check_alerts()
+        assert post.call_count == 1
+        queue.ask("另一个决定？", agent="codex")
+        clock.now = 1360
+        restarted = interaction.InteractionMonitor(interaction.Queue(queue.path), notifier, clock=lambda: clock.now)
+        restarted.check_alerts()
         assert post.call_count == 2
-    assert queue.pending()[0]["notification_count"] == 2
+    assert [item["notification_count"] for item in queue.pending()] == [1, 1]
 
 
 def test_reply_between_initial_scan_and_pre_delivery_recheck_suppresses_card(queue, clock, monkeypatch):
@@ -328,3 +339,16 @@ def test_factory_snapshot_is_read_only_and_uses_shared_default_document(queue, t
     result = app.snapshot()
     assert len(result["pending"]) == 1
     assert queue.path.read_bytes() == before
+
+
+def test_legacy_repeated_question_remains_pending_without_another_notice(queue, clock):
+    question = queue.ask("旧问题", agent="codex")
+    record = json.loads(queue.path.read_text())
+    record["questions"][0].update(notification_count=38, last_notified=1120)
+    atomic_json(queue.path, record)
+    clock.now = 100000
+    sent = []
+    monitor = _monitor(queue, clock, sent)
+    monitor.check_alerts()
+    assert sent == [] and monitor.next_poll_seconds() == 120
+    assert queue.get(question["id"])["status"] == "pending"

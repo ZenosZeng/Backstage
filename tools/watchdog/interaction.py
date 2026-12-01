@@ -205,15 +205,21 @@ class InteractionMonitor:
         return "\n\n".join(self._body(item, self.clock(), reminder=False) for item in questions)
 
     def active(self):
-        # Decisions already have their own two-minute reminder cadence.
+        # Decisions have a single initial reminder; polling is not a reminder cadence.
         # Do not duplicate them with the generic runner's hourly heartbeat.
         return False
+
+    @staticmethod
+    def _needs_notification(item):
+        # Persisted delivery acknowledgement also survives service restarts and
+        # suppresses already-notified questions from older repeat-based versions.
+        return item.get("last_notified") is None and item.get("notification_count", 0) == 0
 
     def next_poll_seconds(self):
         """Meet a question's deadline after discovering it between two scans."""
         if self.notifier is None:
             return self.alert_interval
-        questions = self.queue.pending()
+        questions = [item for item in self.queue.pending() if self._needs_notification(item)]
         if not questions:
             return self.alert_interval
         now = self.clock()
@@ -257,7 +263,7 @@ class InteractionMonitor:
             # the initial scan must suppress this reminder. Do not hold the queue
             # lock over network IO, so users can always record an answer quickly.
             item = next((item for item in self.queue.pending() if item["id"] == original["id"]), None)
-            if item is None:
+            if item is None or not self._needs_notification(item):
                 continue
             now = self.clock()
             baseline = item.get("last_notified")
