@@ -196,6 +196,13 @@ class TaskContextCliTests(unittest.TestCase):
             self.assertIn(expected, text.stdout)
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
+    def test_handoff_accepts_antigravity(self):
+        added = self.add("--task", "delivery")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        result = self.cli("handoff", "--task", "delivery", "--to-agent", "antigravity", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["handoff"]["to_agent"], "antigravity")
+
     def test_cli_rejects_incomplete_metadata_without_partial_events(self):
         cases = [
             ("--session-id", "native-thread"),
